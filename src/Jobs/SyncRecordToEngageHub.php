@@ -35,6 +35,8 @@ class SyncRecordToEngageHub implements ShouldQueue
 
     public function handle(EngageHubManager $engagehub): void
     {
+        $engagehub->ensureConfigured();
+
         try {
             $result = $engagehub->resource($this->kind)->upsertBatch([$this->record], $this->backfill);
         } catch (ValidationException $e) {

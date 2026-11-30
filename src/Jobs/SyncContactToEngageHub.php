@@ -36,6 +36,8 @@ class SyncContactToEngageHub implements ShouldQueue
 
     public function handle(EngageHubClient $client): void
     {
+        app(\EngageHub\Laravel\EngageHubManager::class)->ensureConfigured();
+
         try {
             $result = $this->backfill
                 ? ($client->contacts()->upsertBatch([$this->contact], true)->results[0] ?? new \EngageHub\Dto\ItemResult(0, 'rejected'))

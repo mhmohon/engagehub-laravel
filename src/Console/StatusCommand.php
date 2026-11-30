@@ -21,7 +21,7 @@ class StatusCommand extends Command
     public function handle(EngageHubManager $engagehub): int
     {
         if (! $engagehub->enabled()) {
-            $this->error('EngageHub is disabled or ENGAGEHUB_API_KEY is missing (check config/engagehub.php and your .env).');
+            $this->error($engagehub->disabledReason());
 
             return self::FAILURE;
         }

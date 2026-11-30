@@ -29,6 +29,13 @@ class CommandRunner
      */
     public function run(array $command, ?OutputInterface $output = null): string
     {
+        // "Set up sync" in EngageHub: a new mapping to keep, a preview to answer, or models to list.
+        if ($command['type'] === 'checkin') {
+            $this->app->make(Checkin::class)->run(describe: true);
+
+            return 'done';
+        }
+
         if ($command['type'] !== 'backfill') {
             return 'unknown';
         }

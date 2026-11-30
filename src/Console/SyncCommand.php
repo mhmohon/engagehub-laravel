@@ -44,7 +44,7 @@ class SyncCommand extends Command
     public function handle(EngageHubManager $engagehub): int
     {
         if (! $engagehub->enabled() && ! $this->option('dry-run')) {
-            $this->error('EngageHub is disabled or ENGAGEHUB_API_KEY is missing.');
+            $this->error($engagehub->disabledReason());
 
             return self::FAILURE;
         }

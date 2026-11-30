@@ -30,6 +30,8 @@ class DeleteContactFromEngageHub implements ShouldQueue
 
     public function handle(EngageHubClient $client): void
     {
+        app(\EngageHub\Laravel\EngageHubManager::class)->ensureConfigured();
+
         $client->contacts()->delete($this->externalId);
     }
 }

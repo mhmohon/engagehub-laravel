@@ -30,6 +30,8 @@ class DeleteRecordFromEngageHub implements ShouldQueue
 
     public function handle(EngageHubManager $engagehub): void
     {
+        $engagehub->ensureConfigured();
+
         $engagehub->resource($this->kind)->delete($this->externalId);
     }
 }

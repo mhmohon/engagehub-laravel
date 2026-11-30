@@ -32,7 +32,45 @@ class EngageHubManager
 
     public function enabled(): bool
     {
-        return (bool) config('engagehub.enabled') && ! empty(config('engagehub.api_key'));
+        return (bool) config('engagehub.enabled') && $this->missingSetting() === null;
+    }
+
+    /** The first credential the loaded config lacks, or null when both are set. */
+    public function missingSetting(): ?string
+    {
+        if (empty(config('engagehub.api_key'))) {
+            return 'ENGAGEHUB_API_KEY';
+        }
+
+        return empty(config('engagehub.base_url')) ? 'ENGAGEHUB_BASE_URL' : null;
+    }
+
+    /** Why the SDK is off, for commands to print. */
+    public function disabledReason(): string
+    {
+        if (! config('engagehub.enabled')) {
+            return 'EngageHub is disabled (ENGAGEHUB_ENABLED=false).';
+        }
+
+        $missing = $this->missingSetting();
+
+        return $missing === null
+            ? 'EngageHub is enabled.'
+            : "{$missing} is not set (check your .env, then run php artisan config:cache and restart queue workers).";
+    }
+
+    /**
+     * Queued jobs call this first: a worker started without the credentials
+     * fails with that message instead of a DNS or auth error, and the job
+     * can be retried once the worker is restarted with them.
+     */
+    public function ensureConfigured(): void
+    {
+        $missing = $this->missingSetting();
+
+        if ($missing !== null) {
+            throw new \RuntimeException("EngageHub: {$missing} is not set in this process's config. Set it, run php artisan config:cache, restart the queue workers (php artisan horizon:terminate or queue:restart), then retry the failed jobs.");
+        }
     }
 
     public function client(): EngageHubClient
@@ -579,29 +617,12 @@ class EngageHubManager
     }
 
     /**
-     * Send the app's schema (meters) to EngageHub when it changed since the
-     * last send, or always with $force. An app that never declared anything
-     * sends nothing. Returns whether it was sent.
+     * Send the app's schema (meters, offered models, mapping in use) to EngageHub: see
+     * Checkin::describe(). Returns whether it was sent.
      */
     public function describe(bool $force = false): bool
     {
-        if (! $this->enabled()) {
-            return false;
-        }
-
-        $meters = $this->meters();
-        $hash = sha1((string) json_encode($meters));
-        $key = 'engagehub:schema:'.substr(sha1((string) config('engagehub.api_key').'|'.config('engagehub.base_url')), 0, 16);
-        $sent = Cache::get($key);
-
-        if (($sent === null && $meters === []) || (! $force && $sent === $hash)) {
-            return false;
-        }
-
-        $this->client->describe(['meters' => $meters]);
-        Cache::forever($key, $hash);
-
-        return true;
+        return app(Checkin::class)->describe($force);
     }
 
     /**
@@ -665,8 +686,35 @@ class EngageHubManager
         return $payload + $this->timestamps($model);
     }
 
+    /**
+     * Whether config/engagehub.php maps $class as a kind EngageHub took over ("Change here" on
+     * Set up sync). Its file entry is then ignored; it syncs only if EngageHub maps it too.
+     */
+    public function takenOver(string $class): bool
+    {
+        $takeover = $this->overrideTakeover ?? RemoteMapping::takeover();
+
+        if ($takeover === []) {
+            return false;
+        }
+
+        $configured = (array) config('engagehub.sync.models');
+        $kind = match (true) {
+            isset($configured[$class]) && is_array($configured[$class]) => (string) ($configured[$class]['as'] ?? 'contact'),
+            in_array($class, $configured, true) => 'contact',
+            default => null,
+        };
+
+        return $kind !== null && in_array(str_starts_with($kind, 'object:') ? 'object' : $kind, $takeover, true);
+    }
+
     public function shouldSync(Model $model): bool
     {
+        // A file mapping EngageHub replaced, for a model it does not map itself: not synced.
+        if ($this->takenOver($model::class) && ! isset(($this->overrides ?? RemoteMapping::models())[$model::class])) {
+            return false;
+        }
+
         if (! $this->matchesOnly($model, (array) ($this->mappingFor($model::class)['only'] ?? []))) {
             return false;
         }
@@ -751,20 +799,74 @@ class EngageHubManager
         $models = [];
 
         foreach ((array) config('engagehub.sync.models') as $key => $value) {
-            $models[] = is_int($key) ? $value : $key;
+            $class = is_int($key) ? $value : $key;
+
+            // A kind EngageHub took over: this file's entry for it is left out.
+            if (! $this->takenOver($class)) {
+                $models[] = $class;
+            }
+        }
+
+        // Models mapped in EngageHub ("Set up sync"), unless the config file has them already.
+        foreach (array_keys($this->overrides ?? RemoteMapping::models()) as $class) {
+            if (! in_array($class, $models, true)) {
+                $models[] = $class;
+            }
         }
 
         return $models;
     }
 
     /**
+     * The model's mapping: config/engagehub.php first, then the one chosen in EngageHub.
+     *
      * @return array<string, mixed>|null
      */
     public function mappingFor(string $class): ?array
     {
         $configured = (array) config('engagehub.sync.models');
 
-        return isset($configured[$class]) && is_array($configured[$class]) ? $configured[$class] : null;
+        if (! $this->takenOver($class)) {
+            if (isset($configured[$class]) && is_array($configured[$class])) {
+                return $configured[$class];
+            }
+
+            if (in_array($class, $configured, true)) {
+                return null;
+            }
+        }
+
+        $remote = $this->overrides ?? RemoteMapping::models();
+
+        return isset($remote[$class]) && is_array($remote[$class]) ? $remote[$class] : null;
+    }
+
+    /** @var array<string, array<string, mixed>>|null mappings tried by a preview, in place of the stored ones */
+    private ?array $overrides = null;
+
+    /** @var list<string>|null kinds a preview takes over, in place of the stored ones */
+    private ?array $overrideTakeover = null;
+
+    /**
+     * Run $callback with $models as the EngageHub mapping (a preview of mappings not saved yet).
+     *
+     * @template T
+     *
+     * @param  array<string, array<string, mixed>>  $models
+     * @param  callable(): T  $callback
+     * @param  list<string>  $takeover
+     * @return T
+     */
+    public function withMapping(array $models, callable $callback, array $takeover = []): mixed
+    {
+        [$previous, $previousTakeover] = [$this->overrides, $this->overrideTakeover];
+        [$this->overrides, $this->overrideTakeover] = [$models, $takeover];
+
+        try {
+            return $callback();
+        } finally {
+            [$this->overrides, $this->overrideTakeover] = [$previous, $previousTakeover];
+        }
     }
 
     /**
