@@ -35,6 +35,8 @@ class TrackEngageHubEvent implements ShouldQueue
 
     public function handle(EngageHubClient $client): void
     {
+        app(\EngageHub\Laravel\EngageHubManager::class)->ensureConfigured();
+
         try {
             $result = $client->events()->trackBatch([$this->event]);
         } catch (ValidationException $e) {

@@ -3,6 +3,7 @@
 namespace EngageHub\Laravel\Console;
 
 use EngageHub\EngageHubClient;
+use EngageHub\Laravel\Checkin;
 use EngageHub\Laravel\CommandRunner;
 use EngageHub\Laravel\EngageHubManager;
 use Illuminate\Console\Command;
@@ -29,7 +30,7 @@ class PollCommand extends Command
     public function handle(EngageHubManager $engagehub, EngageHubClient $client): int
     {
         if (! $engagehub->enabled()) {
-            $this->error('EngageHub is disabled or ENGAGEHUB_API_KEY is missing.');
+            $this->error($engagehub->disabledReason());
 
             return self::FAILURE;
         }
@@ -50,16 +51,8 @@ class PollCommand extends Command
     private function pollOnce(EngageHubManager $engagehub, EngageHubClient $client): int
     {
         try {
-            // Meters changed in config since the last send: tell EngageHub.
-            if ($engagehub->describe()) {
-                $this->line('Sent meters to EngageHub.', verbosity: 'v');
-            }
-        } catch (Throwable $e) {
-            $this->warn('Could not send meters to EngageHub: '.$e->getMessage());
-        }
-
-        try {
-            $command = $client->connection()['pending_command'] ?? null;
+            // Reports models and meters, keeps a new mapping from EngageHub, answers a preview.
+            $command = $this->laravel->make(Checkin::class)->run()['pending_command'] ?? null;
         } catch (Throwable $e) {
             $this->error('EngageHub check-in failed: '.$e->getMessage());
 

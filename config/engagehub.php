@@ -17,10 +17,13 @@ return [
     |--------------------------------------------------------------------------
     | In EngageHub: Integrations → Connect an app. The key it shows once has
     | events:write, contacts:write and contacts:read. base_url is the
-    | versioned API root, e.g. https://your-engagehub-host/api/v1.
+    | versioned API root, e.g. https://your-engagehub-host/api/v1. Both are
+    | required: without either one the SDK stays off rather than sending to
+    | a wrong host. Queue workers read them at start, so restart them (e.g.
+    | php artisan horizon:terminate) after setting or changing either.
     */
     'api_key' => env('ENGAGEHUB_API_KEY'),
-    'base_url' => env('ENGAGEHUB_BASE_URL', 'https://engagehub.example.com/api/v1'),
+    'base_url' => env('ENGAGEHUB_BASE_URL'),
 
     /*
     | Only for a key that is not tied to a group (a workspace-wide key): the
@@ -74,6 +77,25 @@ return [
         'enabled' => env('ENGAGEHUB_COMMANDS', true),
         'path' => env('ENGAGEHUB_COMMANDS_PATH', 'engagehub/commands'),
         'url' => env('ENGAGEHUB_COMMANDS_URL'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Set up sync from EngageHub
+    |--------------------------------------------------------------------------
+    | EngageHub's "Set up sync" lists this app's models (table and column names,
+    | never values) so someone can pick what to sync and match the columns there,
+    | without editing this file. Password, token, secret and similar columns,
+    | and each model's $hidden ones, are never listed or read.
+    |
+    | models: null — every model under app/Models (and in app/ for older apps)
+    |         [App\Models\User::class, ...] — only these
+    |         false — none: map models below in this file only
+    |
+    | A model mapped under sync.models below always uses this file's mapping.
+    */
+    'discovery' => [
+        'models' => null,
     ],
 
     'sync' => [

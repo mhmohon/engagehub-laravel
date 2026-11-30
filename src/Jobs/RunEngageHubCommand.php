@@ -24,6 +24,8 @@ class RunEngageHubCommand implements ShouldQueue
 
     public function handle(CommandRunner $runner): void
     {
+        app(\EngageHub\Laravel\EngageHubManager::class)->ensureConfigured();
+
         $runner->run($this->command);
     }
 }

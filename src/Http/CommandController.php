@@ -39,7 +39,7 @@ class CommandController
             return response()->json(['message' => 'Malformed command.'], 422);
         }
 
-        if ($command['type'] !== 'backfill') {
+        if (! in_array($command['type'], ['backfill', 'checkin'], true)) {
             return response()->json(['message' => "Unknown command type \"{$command['type']}\"; update engagehub/laravel."], 422);
         }
 
