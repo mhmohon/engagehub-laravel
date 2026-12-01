@@ -8,6 +8,11 @@
 #   tag   tag the build without moving main: main's tip if the files match, else a
 #         commit off main. Push only the tag.
 #
+# Run by hand after a release, from a clone with push access to the Sendlyst repo:
+#
+#   .github/sendlyst/sync.sh main git@github.com:mhmohon/sendlyst-laravel.git main
+#   .github/sendlyst/sync.sh v0.8.0 git@github.com:mhmohon/sendlyst-laravel.git main
+#
 # One way only: the Sendlyst repo is rebuilt from here every time, so edit this repo,
 # never that one.
 
