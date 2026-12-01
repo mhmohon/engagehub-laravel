@@ -2,6 +2,8 @@
 
 namespace EngageHub\Laravel\Tests;
 
+use EngageHub\Laravel\CommandRunner;
+use EngageHub\Laravel\EngageHubManager;
 use EngageHub\Laravel\Jobs\DeleteRecordFromEngageHub;
 use EngageHub\Laravel\Jobs\SyncRecordToEngageHub;
 use EngageHub\Laravel\Tests\Support\Book;
@@ -87,6 +89,34 @@ class RecordKindsTest extends TestCase
                 && isset($job->record['updated_at'])
                 && ! isset($job->record['created_at']);
         });
+    }
+
+    public function test_a_case_maps_the_rows_it_fits_differently(): void
+    {
+        Queue::fake();
+        // Package 9 is a free trial: its renewal date is the trial's end and "live" means trialing.
+        config()->set('engagehub.sync.models.'.Membership::class.'.cases', [
+            [
+                'when' => ['package_id' => 9],
+                'map' => ['trial_ends_at' => 'renews_on', 'current_period_ends_at' => null],
+                'values' => ['status' => ['live' => 'trialing', 'stopped' => 'ended']],
+            ],
+        ]);
+
+        Membership::create(['member_id' => 42, 'package_id' => 9, 'state' => 'live', 'renews_on' => '2026-12-08 00:00:00']);
+        Membership::create(['member_id' => 43, 'package_id' => 7, 'state' => 'live', 'renews_on' => '2026-12-31 00:00:00']);
+
+        Queue::assertPushed(SyncRecordToEngageHub::class, fn ($job) => $job->record['contact'] === ['external_id' => '42']
+            && $job->record['status'] === 'trialing'
+            && str_starts_with((string) $job->record['trial_ends_at'], '2026-12-08')
+            && ! array_key_exists('current_period_ends_at', $job->record));
+        Queue::assertPushed(SyncRecordToEngageHub::class, fn ($job) => $job->record['contact'] === ['external_id' => '43']
+            && $job->record['status'] === 'active'
+            && ! isset($job->record['trial_ends_at'])
+            && str_starts_with((string) $job->record['current_period_ends_at'], '2026-12-31'));
+
+        // Moving a row into the case is a change worth syncing.
+        $this->assertContains('package_id', app(EngageHubManager::class)->watchedAttributes(new Membership));
     }
 
     public function test_a_reference_can_be_a_lookup_by_another_column(): void
@@ -196,7 +226,7 @@ class RecordKindsTest extends TestCase
         $this->transport->queueJson(200, ['ok' => true]); // running
         $this->transport->queueJson(200, ['ok' => true]); // failed
 
-        $this->assertSame('failed', $this->app->make(\EngageHub\Laravel\CommandRunner::class)->run(['id' => 'cmd-9', 'type' => 'backfill']));
+        $this->assertSame('failed', $this->app->make(CommandRunner::class)->run(['id' => 'cmd-9', 'type' => 'backfill']));
 
         $failed = json_decode((string) end($this->transport->requests)['body'], true);
         $this->assertSame('failed', $failed['status']);
@@ -213,6 +243,6 @@ class RecordKindsTest extends TestCase
 
         $this->expectExceptionMessage('unknown kind "books"');
 
-        app(\EngageHub\Laravel\EngageHubManager::class)->kindOf(Book::class);
+        app(EngageHubManager::class)->kindOf(Book::class);
     }
 }

@@ -2,18 +2,25 @@
 
 namespace EngageHub\Laravel;
 
-use Illuminate\Console\Scheduling\Schedule;
-use Illuminate\Contracts\Foundation\Application;
-use Illuminate\Support\ServiceProvider;
 use EngageHub\Config;
+use EngageHub\EngageHubClient;
 use EngageHub\Laravel\Console\PollCommand;
 use EngageHub\Laravel\Console\StatusCommand;
 use EngageHub\Laravel\Console\SyncCommand;
 use EngageHub\Laravel\Http\CommandController;
-use EngageHub\EngageHubClient;
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\ServiceProvider;
 
 class EngageHubServiceProvider extends ServiceProvider
 {
+    /**
+     * This package's version, sent as "engagehub-laravel/<version>" so EngageHub knows what the app
+     * can do (renames and cases need 0.7). Before 0.7 the PHP client's version was sent here by mistake.
+     */
+    public const VERSION = '0.8.0';
+
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/engagehub.php', 'engagehub');
@@ -27,7 +34,7 @@ class EngageHubServiceProvider extends ServiceProvider
                 timeout: (int) ($config['timeout'] ?? 10),
                 maxRetries: (int) ($config['max_retries'] ?? 3),
                 group: ($config['group'] ?? null) ?: null,
-                userAgent: 'engagehub-laravel/'.EngageHubClient::VERSION,
+                userAgent: 'engagehub-laravel/'.self::VERSION,
                 commandUrl: self::commandUrl($config),
             ));
         });
@@ -94,6 +101,13 @@ class EngageHubServiceProvider extends ServiceProvider
                 true,
             )) {
                 $class::observe(EngageHubModelObserver::class);
+            }
+        }
+
+        // Tables mapped attributes are read from: a change there syncs their person again.
+        foreach (array_keys($this->app->make(EngageHubManager::class)->relatedWatchers()) as $class) {
+            if (class_exists($class) && is_subclass_of($class, Model::class)) {
+                $class::observe(RelatedModelObserver::class);
             }
         }
     }

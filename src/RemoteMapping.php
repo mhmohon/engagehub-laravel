@@ -136,17 +136,90 @@ class RemoteMapping
             }
         }
 
+        foreach (array_keys(EngageHubManager::attributeColumns($mapping)) as $name) {
+            if (preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $name) !== 1) {
+                return "sends an attribute under \"{$name}\", which is not a valid attribute name";
+            }
+        }
+
         $columns = [
             $mapping['external_id'] ?? null,
             ...array_values((array) ($mapping['map'] ?? [])),
-            ...(array) ($mapping['attributes'] ?? []),
+            ...array_values(EngageHubManager::attributeColumns($mapping)),
             ...array_keys((array) ($mapping['only'] ?? [])),
             $mapping['unsubscribed'] ?? null,
         ];
 
+        // A case reads columns too: the ones it tests and the ones it maps (null leaves a field out).
+        foreach ((array) ($mapping['cases'] ?? []) as $case) {
+            if (! is_array($case)) {
+                return 'has a case that is not a list of settings';
+            }
+
+            array_push(
+                $columns,
+                ...array_map('strval', array_keys((array) ($case['when'] ?? []))),
+                ...array_values(array_filter((array) ($case['map'] ?? []), fn ($s) => $s !== null)),
+            );
+
+            foreach (['values', 'defaults'] as $key) {
+                foreach ((array) ($case[$key] ?? []) as $field => $value) {
+                    foreach (is_array($value) ? $value : [$value] as $scalar) {
+                        if ($scalar !== null && ! is_scalar($scalar)) {
+                            return "has a non-scalar value in a case's '{$key}.{$field}'";
+                        }
+                    }
+                }
+            }
+        }
+
         foreach (array_filter($columns, fn ($c) => $c !== null) as $source) {
             if (($bad = $this->badSource($class, $source)) !== null) {
                 return $bad;
+            }
+        }
+
+        // A value in another table: that table must be offered, and both its columns too.
+        $related = EngageHubManager::relatedAttributes($mapping);
+        $calcs = EngageHubManager::calcAttributes($mapping);
+        foreach ((array) ($mapping['attributes'] ?? []) as $name => $spec) {
+            if (is_array($spec) && isset($spec['calc']) && ! isset($calcs[$name])) {
+                return "works out \"{$name}\" from something other than [a side, an operator (+ - * /), a side]";
+            }
+            if (is_array($spec) && ! isset($spec['calc']) && ! isset($related[$name])) {
+                return "reads \"{$name}\" from another table without 'from', 'by' and 'column'";
+            }
+        }
+        // A worked-out value's sides: numbers, offered columns, or offered columns of other tables.
+        foreach ($calcs as $name => $calc) {
+            foreach ([$calc['a'], $calc['b']] as $side) {
+                if (is_int($side) || is_float($side)) {
+                    continue;
+                }
+                if (is_string($side)) {
+                    if (! $this->discovery->hasColumn($class, $side)) {
+                        return "works out \"{$name}\" from \"{$side}\", which is not one of its offered columns";
+                    }
+
+                    continue;
+                }
+                if (($spec = EngageHubManager::relatedSpec($side)) === null) {
+                    return "works out \"{$name}\" from something that is not a column, a number or another table's column";
+                }
+                $related["{$name} (worked out)"] = $spec;
+            }
+        }
+        foreach ($related as $name => $spec) {
+            if (! $this->discovery->allows($spec['from'])) {
+                return "reads \"{$name}\" from {$spec['from']}, which is not a model this app offers";
+            }
+            foreach ([$spec['by'], $spec['column']] as $column) {
+                if (! $this->discovery->hasColumn($spec['from'], $column)) {
+                    return "reads \"{$name}\" through \"{$column}\", which is not an offered column of {$spec['from']}";
+                }
+            }
+            if ($spec['key'] !== null && ! $this->discovery->hasColumn($class, $spec['key'])) {
+                return "matches \"{$name}\" by \"{$spec['key']}\", which is not one of its offered columns";
             }
         }
 
