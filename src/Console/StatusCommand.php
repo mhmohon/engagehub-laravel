@@ -2,13 +2,16 @@
 
 namespace EngageHub\Laravel\Console;
 
-use Illuminate\Console\Command;
 use EngageHub\Exceptions\EngageHubException;
+use EngageHub\Laravel\Checkin;
+use EngageHub\Laravel\Discovery;
 use EngageHub\Laravel\EngageHubManager;
+use Illuminate\Console\Command;
+use Throwable;
 
 /**
  * Connectivity check: verifies the configured key against GET /ping and
- * prints what it is allowed to do.
+ * prints what it is allowed to do, then checks in once (lists the app's tables).
  */
 class StatusCommand extends Command
 {
@@ -43,6 +46,15 @@ class StatusCommand extends Command
         $this->components->twoColumnDetail('Dispatch', (string) config('engagehub.dispatch'));
 
         $this->info('Connection OK.');
+
+        // One check-in too: the app lists its tables for "Set up sync" in EngageHub, takes a new
+        // mapping, and answers a waiting preview or survey, so setup goes on without the scheduler.
+        try {
+            $this->laravel->make(Checkin::class)->run(describe: true);
+            $this->components->twoColumnDetail('Tables listed', (string) count($this->laravel->make(Discovery::class)->models()));
+        } catch (Throwable $e) {
+            $this->warn('Could not check in: '.$e->getMessage());
+        }
 
         return self::SUCCESS;
     }

@@ -2,6 +2,7 @@
 
 namespace EngageHub\Laravel\Tests;
 
+use EngageHub\Laravel\Tests\Support\PlainUser;
 use EngageHub\Laravel\Tests\Support\SyncedUser;
 
 class SyncCommandTest extends TestCase
@@ -90,9 +91,18 @@ class SyncCommandTest extends TestCase
             'ok' => true, 'group' => ['slug' => 'ebookwriter', 'name' => 'eBookWriter'], 'connection' => ['name' => 'eBookWriter app', 'environment' => 'production'], 'key' => ['name' => 'SDK', 'prefix' => 'eh_live_abcd'], 'scopes' => ['contacts:write'],
         ]);
 
+        config()->set('engagehub.discovery.models', [PlainUser::class]);
+        $this->transport->queueJson(200, ['ok' => true]);
+        $this->transport->queueJson(200, ['id' => 1, 'mapping' => null]);
+
         $this->artisan('engagehub:status')
             ->expectsOutputToContain('Connection OK.')
             ->assertSuccessful();
+
+        // It checks in once, listing the app's tables for "Set up sync".
+        $schema = collect($this->transport->requests)->first(fn ($r) => $r['method'] === 'PUT' && str_ends_with($r['url'], '/connection/schema'));
+        $this->assertNotNull($schema, 'the tables are listed');
+        $this->assertSame('users', json_decode((string) $schema['body'], true)['models'][0]['table']);
     }
 
     public function test_status_command_fails_on_auth_error(): void

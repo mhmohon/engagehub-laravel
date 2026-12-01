@@ -46,6 +46,9 @@ class SyncCommand extends Command
     /** @var array<string, int> rejected items by "kind:code", e.g. "subscription:unknown_contact" */
     private array $reasons = [];
 
+    /** @var array<string, array{created: int, updated: int, rejected: int, left_out: int}> the same counts per kind (contact, plan, subscription, payment); left_out: rows this app does not sync (shouldSync, 'only') */
+    private array $kinds = [];
+
     /** @var (\Closure(array<string, mixed>): void)|null called after each chunk */
     private ?\Closure $progress = null;
 
@@ -125,11 +128,11 @@ class SyncCommand extends Command
     /**
      * Where the run is: rows done out of all rows, and why items were rejected.
      *
-     * @return array{total: int, done: int, reasons: array<string, int>}
+     * @return array{total: int, done: int, reasons: array<string, int>, kinds: array<string, array{created: int, updated: int, rejected: int, left_out: int}>}
      */
     public function progress(): array
     {
-        return ['total' => $this->total, 'done' => $this->done, 'reasons' => $this->reasons];
+        return ['total' => $this->total, 'done' => $this->done, 'reasons' => $this->reasons, 'kinds' => $this->kinds];
     }
 
     /** @param  \Closure(array<string, mixed>): void  $callback  called after each chunk with totals() + progress() */
@@ -183,6 +186,10 @@ class SyncCommand extends Command
                 ->filter(fn (array $payload): bool => ($payload['external_id'] ?? '') !== '')
                 ->values()
                 ->all();
+
+            // Rows this app leaves out (staff, test rows): counted per kind, never sent.
+            $this->kinds[$kind] ??= ['created' => 0, 'updated' => 0, 'rejected' => 0, 'left_out' => 0];
+            $this->kinds[$kind]['left_out'] += count($rows) - count($payloads);
 
             if ($payloads !== [] && ! $this->option('dry-run')) {
                 $this->option('queue')
@@ -260,6 +267,11 @@ class SyncCommand extends Command
         $this->created += $result->created;
         $this->updated += $result->updated;
         $this->rejected += $result->rejected;
+
+        $this->kinds[$kind] ??= ['created' => 0, 'updated' => 0, 'rejected' => 0, 'left_out' => 0];
+        $this->kinds[$kind]['created'] += $result->created;
+        $this->kinds[$kind]['updated'] += $result->updated;
+        $this->kinds[$kind]['rejected'] += $result->rejected;
 
         foreach ($result->rejectedItems() as $item) {
             $code = (string) ($item->errors[0]['code'] ?? 'other');

@@ -5,8 +5,10 @@ namespace EngageHub\Laravel\Tests;
 use EngageHub\Laravel\CommandRunner;
 use EngageHub\Laravel\EngageHubServiceProvider;
 use EngageHub\Laravel\Jobs\RunEngageHubCommand;
+use EngageHub\Laravel\Tests\Support\PlainUser;
 use EngageHub\Webhooks\WebhookSignature;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Testing\TestResponse;
 
 /** Commands pushed by EngageHub to POST /engagehub/commands, and the run-once lock shared with the poll. */
 class CommandsTest extends TestCase
@@ -18,7 +20,7 @@ class CommandsTest extends TestCase
         $app['config']->set('engagehub.sync.models', []);
     }
 
-    private function send(string $body, string $secret): \Illuminate\Testing\TestResponse
+    private function send(string $body, string $secret): TestResponse
     {
         return $this->call('POST', '/engagehub/commands', [], [], [], [
             'CONTENT_TYPE' => 'application/json',
@@ -68,10 +70,10 @@ class CommandsTest extends TestCase
 
     public function test_a_sync_reports_how_far_it_got_and_why_items_were_rejected(): void
     {
-        config()->set('engagehub.sync.models', [\EngageHub\Laravel\Tests\Support\PlainUser::class => ['external_id' => 'id', 'map' => ['email' => 'email']]]);
-        \Illuminate\Support\Facades\Queue::fake();
-        \EngageHub\Laravel\Tests\Support\PlainUser::create(['email' => 'a@example.com']);
-        \EngageHub\Laravel\Tests\Support\PlainUser::create(['email' => 'b@example.com']);
+        config()->set('engagehub.sync.models', [PlainUser::class => ['external_id' => 'id', 'map' => ['email' => 'email']]]);
+        Queue::fake();
+        PlainUser::create(['email' => 'a@example.com']);
+        PlainUser::create(['email' => 'b@example.com']);
 
         $this->transport->queueJson(200, ['ok' => true]); // running
         $this->transport->queueJson(200, ['accepted' => 1, 'created' => 1, 'rejected' => 1, 'results' => [
@@ -92,6 +94,8 @@ class CommandsTest extends TestCase
         $this->assertSame(2, $done['total']);
         $this->assertSame(2, $done['done']);
         $this->assertSame(['contact:unknown_contact' => 1], $done['reasons']);
+        // The same, per kind: what EngageHub shows as "1 person" rather than one total.
+        $this->assertSame(['contact' => ['created' => 1, 'updated' => 0, 'rejected' => 1, 'left_out' => 0]], $done['kinds']);
         // A progress report came between "running" and "done".
         $this->assertContains('running', array_column(array_slice($reports, 1, -1), 'status'));
     }
