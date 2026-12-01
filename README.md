@@ -117,6 +117,40 @@ Either way: `created`/`updated` push the contact (queued by default, with `creat
 'models' => [App\Models\User::class],
 ```
 
+## Attribute names (0.7+)
+
+`attributes` sends each column under its own name. To send it under another name, key it by the name
+EngageHub should see. The source can follow a relation and take pipes, like `map`:
+
+```php
+'attributes' => [
+    'role',                                         // sent as "role"
+    'credits_remaining' => 'credit_balance',        // renamed
+    'credits_limit'     => 'wallet.monthly_credits', // from a related row
+    'trial_ends_at'     => 'trial_until',
+],
+```
+
+Use EngageHub's **shared names** when the same thing lives in differently named columns across your apps.
+Every app then sends it under one name, so one segment ("Credits left < 10"), one merge tag and one email
+work for all of them:
+
+| Shared name | Means |
+| --- | --- |
+| `credits_remaining` | What the person can still use: credits, words, minutes |
+| `credits_limit` | Their allowance |
+| `credits_used` | How much of it they used |
+| `trial_ends_at` | When their free trial ends |
+| `renews_at` | Next renewal or billing date |
+| `activated_at` | When they first got value (first book, first chat) |
+
+Names can also be picked on **Set up sync** in EngageHub ("Name in EngageHub"). From there the source must be a
+plain column of the model; relation paths stay in this file. Meters (`'used'`, `'limit'`) refer to the names
+EngageHub sees, so a renamed attribute is named by its new name there.
+
+From 0.7 the package reports its own version to EngageHub (it used to report the PHP client's), which is how
+EngageHub knows the app can take renamed attributes.
+
 ## Plans, subscriptions and payments, from config alone
 
 Apps differ: some have plans, some sell one-off bundles, some log billing webhooks instead of keeping a payments

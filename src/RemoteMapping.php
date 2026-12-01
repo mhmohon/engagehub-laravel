@@ -16,12 +16,16 @@ use Throwable;
  * What EngageHub may ask for is limited: only models Discovery offers, only their listed columns
  * (secrets are never listed), plain column names (no relation paths, which could call methods),
  * known pipes, and lookups into other offered models. Anything else drops that model's mapping.
+ * Attributes may be renamed (['credits_remaining' => 'balance']); the source is still a column.
  */
 class RemoteMapping
 {
     public const PIPES = ['cents', 'divide', 'multiply', 'prefix', 'upper', 'lower'];
 
     private const KINDS = ['contact', 'plan', 'subscription', 'payment'];
+
+    /** An attribute's name in EngageHub (the API's rule for attribute keys). */
+    private const ATTRIBUTE_NAME = '/^[A-Za-z][A-Za-z0-9_]{0,63}$/';
 
     /** @var array{version: int, models: array<string, array<string, mixed>>}|null */
     private static ?array $loaded = null;
@@ -136,10 +140,17 @@ class RemoteMapping
             }
         }
 
+        foreach (array_keys((array) ($mapping['attributes'] ?? [])) as $name) {
+            if (is_string($name) && preg_match(self::ATTRIBUTE_NAME, $name) !== 1) {
+                return "names an attribute \"{$name}\", which is not a valid attribute name";
+            }
+        }
+
         $columns = [
             $mapping['external_id'] ?? null,
             ...array_values((array) ($mapping['map'] ?? [])),
-            ...(array) ($mapping['attributes'] ?? []),
+            // Renamed or not, each attribute's source must be one of the model's offered columns.
+            ...array_values((array) ($mapping['attributes'] ?? [])),
             ...array_keys((array) ($mapping['only'] ?? [])),
             $mapping['unsubscribed'] ?? null,
         ];

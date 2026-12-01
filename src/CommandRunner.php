@@ -122,7 +122,8 @@ class CommandRunner
         return mb_substr(implode("\n", $lines), 0, 20000);
     }
 
-    private static function version(): string
+    /** This package's version (engagehub/laravel), as Composer installed it. */
+    public static function version(): string
     {
         try {
             return \Composer\InstalledVersions::getPrettyVersion('engagehub/laravel') ?? 'unknown';

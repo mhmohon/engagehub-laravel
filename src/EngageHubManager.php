@@ -541,7 +541,7 @@ class EngageHubManager
      *       ['when' => ['type' => 'warriorplus'], 'from' => 'product_id', 'lookup' => Plan::class, 'by' => 'id'],
      *       ['from' => 'variant_id', 'lookup' => Plan::class, 'by' => 'variant_id'],
      *   ],
-     *   'attributes' => [attribute, ...]
+     *   'attributes' => [attribute, ...], or [name in EngageHub => source, ...] (see attributeSources())
      *
      * @param  array<string, mixed>  $mapping
      * @return array<string, mixed>
@@ -577,9 +577,7 @@ class EngageHubManager
             $payload['subscription'] = ['external_id' => $subscription];
         }
 
-        foreach ($mapping['attributes'] ?? [] as $attribute) {
-            $payload['attributes'][$attribute] = $model->getAttribute($attribute);
-        }
+        $payload = $this->withAttributes($payload, $model, $mapping);
 
         if ($kind === 'plan') {
             return $payload;
@@ -768,7 +766,7 @@ class EngageHubManager
             return array_values(array_unique(array_filter([
                 $column($mapping['external_id'] ?? $model->getKeyName()),
                 ...array_map($column, array_values($mapping['map'] ?? [])),
-                ...($mapping['attributes'] ?? []),
+                ...array_map($column, array_values(self::attributeSources($mapping))),
                 // Columns behind engageHubContactExtras(), so changing them syncs too.
                 ...($mapping['watch'] ?? []),
                 // Rows can move into 'only' (an order that gets paid) and the opt-out column.
@@ -896,9 +894,7 @@ class EngageHubManager
             }
         }
 
-        foreach ($mapping['attributes'] ?? [] as $attribute) {
-            $payload['attributes'][$attribute] = $model->getAttribute($attribute);
-        }
+        $payload = $this->withAttributes($payload, $model, $mapping);
 
         // 'unsubscribed' => the app's marketing opt-out column (a flag or a date): when it is set,
         // the contact's email consent is off. A sync only takes consent away, never gives it back.
@@ -921,6 +917,51 @@ class EngageHubManager
         }
 
         return $payload + $this->timestamps($model);
+    }
+
+    /**
+     * 'attributes' in either form, as name in EngageHub => source:
+     *
+     *   ['role', 'seats']                                same name as the column
+     *   ['credits_remaining' => 'balance',               renamed
+     *    'credits_limit' => 'plan.monthly_credits',      through a relation (config/engagehub.php only)
+     *    'trial_ends_at' => 'trial_until', 'tier']       and mixed with plain names
+     *
+     * Shared names (credits_remaining, trial_ends_at, ...) let every app send the same attribute
+     * under its own column, so one segment or email works for all of them.
+     *
+     * @param  array<string, mixed>|null  $mapping
+     * @return array<string, string>
+     */
+    public static function attributeSources(?array $mapping): array
+    {
+        $sources = [];
+
+        foreach ((array) ($mapping['attributes'] ?? []) as $name => $source) {
+            if (! is_string($source) || $source === '') {
+                continue;
+            }
+
+            $sources[is_int($name) ? $source : (string) $name] = $source;
+        }
+
+        return $sources;
+    }
+
+    /**
+     * Adds the mapping's attributes to the payload.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $mapping
+     * @return array<string, mixed>
+     */
+    private function withAttributes(array $payload, Model $model, array $mapping): array
+    {
+        foreach (self::attributeSources($mapping) as $name => $source) {
+            $payload['attributes'][$name] = $this->value($model, $source);
+        }
+
+        return $payload;
     }
 
     /**

@@ -27,12 +27,21 @@ class EngageHubServiceProvider extends ServiceProvider
                 timeout: (int) ($config['timeout'] ?? 10),
                 maxRetries: (int) ($config['max_retries'] ?? 3),
                 group: ($config['group'] ?? null) ?: null,
-                userAgent: 'engagehub-laravel/'.EngageHubClient::VERSION,
+                // This package's own version, not the PHP client's: EngageHub reads it to know what
+                // the app understands (renamed attributes need 0.7).
+                userAgent: 'engagehub-laravel/'.self::userAgentVersion(),
                 commandUrl: self::commandUrl($config),
             ));
         });
 
         $this->app->singleton(EngageHubManager::class);
+    }
+
+    private static function userAgentVersion(): string
+    {
+        $version = CommandRunner::version();
+
+        return $version === 'unknown' ? EngageHubClient::VERSION : ltrim($version, 'v');
     }
 
     /**
