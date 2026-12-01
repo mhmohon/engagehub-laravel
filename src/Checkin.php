@@ -51,6 +51,18 @@ class Checkin
             $this->client->request('POST', '/connection/previews', ['id' => (string) $preview['id']] + $this->preview($preview));
         }
 
+        // 0.7+: summaries for "Check what we found" (values with counts, date spans), never rows of people.
+        $survey = $connection['survey'] ?? null;
+        if (is_array($survey) && isset($survey['id']) && Cache::add('engagehub:survey:'.$survey['id'], true, 3600)) {
+            try {
+                $answer = app(Survey::class)->answer((array) ($survey['ask'] ?? []));
+            } catch (Throwable $e) {
+                $answer = ['error' => mb_substr($e->getMessage(), 0, 500)];
+            }
+
+            $this->client->request('POST', '/connection/surveys', ['id' => (string) $survey['id']] + $answer);
+        }
+
         return $connection;
     }
 
@@ -65,12 +77,13 @@ class Checkin
         $class = (string) $request['class'];
         [$valid, $problems] = $this->mapping->check((array) ($request['models'] ?? []));
 
-        if (! isset($valid[$class])) {
-            return ['error' => $problems[0] ?? "{$class} has no mapping to preview."];
-        }
-
         try {
-            return $this->engagehub->withMapping($valid, function () use ($class): array {
+            return $this->engagehub->withMapping($valid, function () use ($class, $problems): array {
+                // A model this app's config/engagehub.php maps previews under that mapping.
+                if (! in_array($class, $this->engagehub->configuredModels(), true)) {
+                    return ['error' => $problems[0] ?? "{$class} has no mapping to preview."];
+                }
+
                 /** @var Model $model */
                 $model = new $class;
                 $rows = [];

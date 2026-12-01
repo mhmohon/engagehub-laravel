@@ -2,20 +2,19 @@
 
 namespace EngageHub\Laravel;
 
-use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Str;
 use EngageHub\Dto\ItemResult;
+use EngageHub\EngageHubClient;
 use EngageHub\Laravel\Contracts\RecordMapper;
 use EngageHub\Laravel\Jobs\DeleteContactFromEngageHub;
 use EngageHub\Laravel\Jobs\DeleteRecordFromEngageHub;
 use EngageHub\Laravel\Jobs\SyncContactToEngageHub;
 use EngageHub\Laravel\Jobs\SyncRecordToEngageHub;
 use EngageHub\Laravel\Jobs\TrackEngageHubEvent;
-use EngageHub\EngageHubClient;
 use EngageHub\Resources\Records;
 use EngageHub\Support\Uuid;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 
 /**
@@ -317,7 +316,7 @@ class EngageHubManager
             return $this->mapWith($model, $mapping);
         }
 
-        $payload = $this->mappedRecord($model, $mapping, $kind);
+        $payload = $this->mappedRecord($model, $this->withCase($model, $mapping), $kind);
 
         // A payment whose amount is unknown is not sent: nothing is estimated.
         return $kind === 'payment' && ! isset($payload['amount_cents']) ? [] : $payload;
@@ -577,8 +576,16 @@ class EngageHubManager
             $payload['subscription'] = ['external_id' => $subscription];
         }
 
-        foreach ($mapping['attributes'] ?? [] as $attribute) {
-            $payload['attributes'][$attribute] = $model->getAttribute($attribute);
+        foreach (self::attributeColumns($mapping) as $name => $column) {
+            $payload['attributes'][$name] = $model->getAttribute($column);
+        }
+
+        foreach (self::relatedAttributes($mapping) as $name => $spec) {
+            $payload['attributes'][$name] = $this->relatedValue($model, $spec);
+        }
+
+        foreach (self::calcAttributes($mapping) as $name => $calc) {
+            $payload['attributes'][$name] = $this->calcValue($model, $calc);
         }
 
         if ($kind === 'plan') {
@@ -723,6 +730,236 @@ class EngageHubManager
     }
 
     /**
+     * 'attributes' => ['role', 'credits_limit' => 'credits']: a plain entry is sent under its
+     * column's name; a keyed one under the key, so each app's column can arrive under one shared
+     * name (credits_limit, credits_used, trial_ends_at, ...) and one segment works for every app.
+     *
+     * @param  array<string, mixed>  $mapping
+     * @return array<string, string> name in EngageHub => column
+     */
+    public static function attributeColumns(array $mapping): array
+    {
+        $columns = [];
+
+        foreach ((array) ($mapping['attributes'] ?? []) as $name => $column) {
+            // A column of another table (relatedAttributes) is not one of this model's.
+            if (! is_array($column)) {
+                $columns[is_int($name) ? (string) $column : (string) $name] = (string) $column;
+            }
+        }
+
+        return $columns;
+    }
+
+    /**
+     * 'attributes' => ['credits_used' => ['from' => Wallet::class, 'by' => 'user_id', 'column' => 'used']]:
+     * a value kept in another table, on the row whose 'by' column holds this model's key (or
+     * 'key', another of its columns). 'sum' => true adds up every such row instead of taking the
+     * newest. A change to that table syncs the person again (RelatedModelObserver). 0.8+.
+     *
+     * @param  array<string, mixed>  $mapping
+     * @return array<string, array{from: class-string<Model>, by: string, column: string, key: string|null, sum: bool}>
+     */
+    public static function relatedAttributes(array $mapping): array
+    {
+        $out = [];
+
+        foreach ((array) ($mapping['attributes'] ?? []) as $name => $spec) {
+            if (is_string($name) && ($related = self::relatedSpec($spec)) !== null) {
+                $out[$name] = $related;
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array{from: class-string<Model>, by: string, column: string, key: string|null, sum: bool}|null */
+    public static function relatedSpec(mixed $spec): ?array
+    {
+        if (! is_array($spec) || ! is_string($spec['from'] ?? null) || ! is_string($spec['by'] ?? null) || ! is_string($spec['column'] ?? null)) {
+            return null;
+        }
+
+        return [
+            'from' => $spec['from'],
+            'by' => $spec['by'],
+            'column' => $spec['column'],
+            'key' => is_string($spec['key'] ?? null) ? $spec['key'] : null,
+            'sum' => (bool) ($spec['sum'] ?? false),
+        ];
+    }
+
+    /** The operators a worked-out attribute may use. */
+    public const CALC_OPERATORS = ['+', '-', '*', '/'];
+
+    /**
+     * 'attributes' => ['credits_remaining' => ['calc' => ['credits', '-', 'credits_used']]]: a value
+     * worked out from two others. Each side is a column of this model, a number, or a column of
+     * another table ({from, by, column, sum}). 'min' => 0 keeps it from going below a floor. If
+     * either side is empty the result is too; dividing by 0 gives nothing. 0.8+.
+     *
+     * @param  array<string, mixed>  $mapping
+     * @return array<string, array{a: mixed, op: string, b: mixed, min: int|float|null}>
+     */
+    public static function calcAttributes(array $mapping): array
+    {
+        $out = [];
+
+        foreach ((array) ($mapping['attributes'] ?? []) as $name => $spec) {
+            $calc = is_array($spec) ? ($spec['calc'] ?? null) : null;
+
+            if (is_string($name) && is_array($calc) && count($calc) === 3 && in_array($calc[1] ?? null, self::CALC_OPERATORS, true)) {
+                $out[$name] = ['a' => $calc[0], 'op' => $calc[1], 'b' => $calc[2], 'min' => is_numeric($spec['min'] ?? null) ? $spec['min'] + 0 : null];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The columns of this model a worked-out attribute reads, so changing them syncs again.
+     *
+     * @param  array<string, mixed>  $mapping
+     * @return list<string>
+     */
+    public static function calcColumns(array $mapping): array
+    {
+        $columns = [];
+
+        foreach (self::calcAttributes($mapping) as $calc) {
+            foreach ([$calc['a'], $calc['b']] as $side) {
+                if (is_string($side)) {
+                    $columns[] = $side;
+                }
+            }
+        }
+
+        return array_values(array_unique($columns));
+    }
+
+    /** @param  array{a: mixed, op: string, b: mixed, min: int|float|null}  $calc */
+    private function calcValue(Model $model, array $calc): int|float|null
+    {
+        [$a, $b] = [$this->operand($model, $calc['a']), $this->operand($model, $calc['b'])];
+
+        if ($a === null || $b === null || ($calc['op'] === '/' && (float) $b === 0.0)) {
+            return null;
+        }
+
+        $value = match ($calc['op']) {
+            '+' => $a + $b,
+            '-' => $a - $b,
+            '*' => $a * $b,
+            '/' => $a / $b,
+        };
+
+        if (is_float($value)) {
+            $value = round($value, 4);
+        }
+
+        return $calc['min'] !== null ? max($calc['min'], $value) : $value;
+    }
+
+    private function operand(Model $model, mixed $side): int|float|null
+    {
+        $value = match (true) {
+            is_int($side), is_float($side) => $side,
+            is_string($side) => $model->getAttribute($side),
+            default => ($related = self::relatedSpec($side)) !== null ? $this->relatedValue($model, $related) : null,
+        };
+
+        return is_numeric($value) ? $value + 0 : (is_bool($value) ? (int) $value : null);
+    }
+
+    /** @param  array{from: class-string<Model>, by: string, column: string, key: string|null, sum: bool}  $spec */
+    private function relatedValue(Model $model, array $spec): mixed
+    {
+        $key = $model->getAttribute($spec['key'] ?? $model->getKeyName());
+
+        if ($key === null || ! class_exists($spec['from'])) {
+            return null;
+        }
+
+        /** @var Model $related */
+        $related = new $spec['from'];
+        $query = $spec['from']::query()->where($spec['by'], $key);
+
+        if ($spec['sum']) {
+            return $query->sum($spec['column']) + 0;
+        }
+
+        $value = $query->orderByDesc($related->getKeyName())->value($spec['column']);
+
+        return $value instanceof \DateTimeInterface ? $value->format(\DateTimeInterface::ATOM) : $value;
+    }
+
+    /**
+     * Every table another model reads attributes from: related class => who to sync again when
+     * one of its rows changes.
+     *
+     * @return array<class-string, list<array{class: class-string, by: string, column: string, key: string|null}>>
+     */
+    public function relatedWatchers(): array
+    {
+        $out = [];
+
+        foreach ($this->configuredModels() as $class) {
+            $mapping = (array) ($this->mappingFor($class) ?? []);
+            $specs = array_values(self::relatedAttributes($mapping));
+
+            // The other-table sides of worked-out attributes are watched too.
+            foreach (self::calcAttributes($mapping) as $calc) {
+                foreach ([$calc['a'], $calc['b']] as $side) {
+                    if (($related = self::relatedSpec($side)) !== null) {
+                        $specs[] = $related;
+                    }
+                }
+            }
+
+            foreach ($specs as $spec) {
+                $out[$spec['from']][] = ['class' => $class, 'by' => $spec['by'], 'column' => $spec['column'], 'key' => $spec['key']];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * 'cases' => [['when' => [attribute => value(s)], 'map' => [...], 'values' => [...], 'defaults' => [...]], ...]:
+     * the first case whose 'when' fits the row is laid over the mapping, field by field. One table
+     * can then hold rows that mean different things: a free plan's subscription whose expiry is
+     * the end of a trial, next to paid ones whose expiry is the end of the paid period.
+     *
+     * @param  array<string, mixed>  $mapping
+     * @return array<string, mixed>
+     */
+    private function withCase(Model $model, array $mapping): array
+    {
+        foreach ((array) ($mapping['cases'] ?? []) as $case) {
+            if (! is_array($case) || ! $this->matchesOnly($model, (array) ($case['when'] ?? []))) {
+                continue;
+            }
+
+            foreach (['map', 'defaults'] as $key) {
+                // null in a case leaves the field out for its rows (a free plan has no interval).
+                $mapping[$key] = array_filter(
+                    array_replace((array) ($mapping[$key] ?? []), (array) ($case[$key] ?? [])),
+                    fn (mixed $source): bool => $source !== null,
+                );
+            }
+
+            // A case's value map replaces the base one for that field, so it can say every status itself.
+            $mapping['values'] = array_replace((array) ($mapping['values'] ?? []), (array) ($case['values'] ?? []));
+
+            break;
+        }
+
+        unset($mapping['cases']);
+
+        return $mapping;
+    }
+
+    /**
      * 'only' => [attribute => value or list of values]: rows that don't match every entry are not
      * synced (a pending order, a test row), from config instead of engageHubShouldSync().
      *
@@ -765,14 +1002,27 @@ class EngageHubManager
             // "plan.amount|cents" watches nothing here (it is the plan's); "amount|cents" watches amount.
             $column = fn (string $source): ?string => str_contains($path = explode('|', $source)[0], '.') ? null : $path;
 
+            // A row can move into or out of a case, and a case can map columns of its own.
+            $caseColumns = [];
+            foreach ((array) ($mapping['cases'] ?? []) as $case) {
+                foreach (array_keys((array) ($case['when'] ?? [])) as $attribute) {
+                    $caseColumns[] = (string) $attribute;
+                }
+                foreach ((array) ($case['map'] ?? []) as $source) {
+                    $caseColumns[] = $column((string) $source);
+                }
+            }
+
             return array_values(array_unique(array_filter([
                 $column($mapping['external_id'] ?? $model->getKeyName()),
                 ...array_map($column, array_values($mapping['map'] ?? [])),
-                ...($mapping['attributes'] ?? []),
+                ...array_values(self::attributeColumns($mapping)),
+                ...self::calcColumns($mapping),
                 // Columns behind engageHubContactExtras(), so changing them syncs too.
                 ...($mapping['watch'] ?? []),
                 // Rows can move into 'only' (an order that gets paid) and the opt-out column.
                 ...array_map('strval', array_keys((array) ($mapping['only'] ?? []))),
+                ...$caseColumns,
                 ...(isset($mapping['unsubscribed']) ? [(string) $mapping['unsubscribed']] : []),
                 ...array_map(
                     fn (mixed $ref) => is_array($ref) ? ($ref['from'] ?? null) : $ref,
@@ -896,8 +1146,16 @@ class EngageHubManager
             }
         }
 
-        foreach ($mapping['attributes'] ?? [] as $attribute) {
-            $payload['attributes'][$attribute] = $model->getAttribute($attribute);
+        foreach (self::attributeColumns($mapping) as $name => $column) {
+            $payload['attributes'][$name] = $model->getAttribute($column);
+        }
+
+        foreach (self::relatedAttributes($mapping) as $name => $spec) {
+            $payload['attributes'][$name] = $this->relatedValue($model, $spec);
+        }
+
+        foreach (self::calcAttributes($mapping) as $name => $calc) {
+            $payload['attributes'][$name] = $this->calcValue($model, $calc);
         }
 
         // 'unsubscribed' => the app's marketing opt-out column (a flag or a date): when it is set,

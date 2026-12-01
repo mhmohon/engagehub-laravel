@@ -106,6 +106,35 @@ Option 2 — config mapping (no model changes), in `config/engagehub.php`:
 ],
 ```
 
+Shared names (0.7+): a keyed entry sends a column under another name, `'attributes' => ['role', 'credits_limit' => 'credits']`.
+Use EngageHub's shared names (`credits_remaining`, `credits_limit`, `credits_used`, `trial_ends_at`, `renews_at`,
+`activated_at`) so one segment, merge tag or meter works for every app you connect, whatever each app calls the column.
+
+From another table (0.8+): when a value lives beside the users table, name the table, the column that
+points at the person and the column to send. The newest row's value is sent; `'sum' => true` adds up all
+of the person's rows. A change to that table syncs the person again.
+
+```php
+'attributes' => [
+    'credits_used' => ['from' => App\Models\Wallet::class, 'by' => 'user_id', 'column' => 'used'],
+    'credits_spent' => ['from' => App\Models\CreditLog::class, 'by' => 'user_id', 'column' => 'credit', 'sum' => true],
+],
+```
+
+`'key' => 'uuid'` matches `by` against another column of the user instead of its id.
+
+Worked out (0.8+): when no column holds a value, work it out from two. Each side is a column of the
+model, a number, or another table's column as above; the operator is `+`, `-`, `*` or `/`. `'min' => 0`
+keeps it from going below a floor. An empty side, or dividing by 0, sends nothing. A change to either
+side syncs the person again.
+
+```php
+'attributes' => [
+    'credits_remaining' => ['calc' => ['credits', '-', 'credits_used'], 'min' => 0],
+    'credits_after_logs' => ['calc' => ['credits', '-', ['from' => App\Models\CreditLog::class, 'by' => 'user_id', 'column' => 'credit', 'sum' => true]]],
+],
+```
+
 A user who opted out of marketing in your app: `'unsubscribed' => 'marketing_opt_out'` (a flag or a date column)
 turns the contact's email consent off in EngageHub. A sync only ever takes consent away.
 
@@ -173,6 +202,7 @@ table. Register only what your app has; every entry is config, so nothing in the
 | `values` | Your value => EngageHub's, per field (statuses, intervals). |
 | `defaults` | Fixed values for fields the table has no column for (`currency`). |
 | `contact`, `plan`, `subscription` | The column holding the other record's id, or a lookup: `['from' => column here, 'lookup' => Model::class, 'by' => column there]`. A list of these is tried in order (first match wins), and `'when' => [column => value]` limits one to the rows it fits, e.g. `[['when' => ['type' => 'warriorplus'], 'from' => 'product_id', 'lookup' => Plan::class, 'by' => 'id'], ['from' => 'variant_id', 'lookup' => Plan::class, 'by' => 'variant_id']]`. |
+| `cases` | Rows of one table that mean different things: `[['when' => ['plan_id' => 24], 'map' => ['trial_ends_at' => 'expires_at'], 'values' => ['status' => ['active' => 'trialing']]]]`. The first case whose `when` fits is laid over `map`, `values` and `defaults` for that row; `null` in a case's `map` leaves the field out. |
 | `using` | Mapper class(es) for rows a column map cannot describe. The first that recognises the row wins. |
 
 Payments: without a mapped `status`, a payment is `refunded` once `refunded_at` has a value and `paid` otherwise. A
@@ -192,7 +222,7 @@ shows usage and who is running out. Skip this if your app has nothing like it: E
 ```php
 // config/engagehub.php → 'sync'
 'meters' => [
-    'credits' => ['used' => 'credits_used', 'limit' => 'credits'], // used out of an allowance
+    'credits' => ['used' => 'credits_used', 'limit' => 'credits_limit'], // used out of an allowance (attribute names as sent)
     'exports' => ['used' => 'exports_count'],                     // no cap
 ],
 ```

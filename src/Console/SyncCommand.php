@@ -2,15 +2,15 @@
 
 namespace EngageHub\Laravel\Console;
 
-use Illuminate\Console\Command;
-use Throwable;
-use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Eloquent\Model;
 use EngageHub\Dto\SyncResult;
 use EngageHub\Exceptions\RateLimitException;
+use EngageHub\Laravel\EngageHubManager;
 use EngageHub\Laravel\Jobs\SyncContactToEngageHub;
 use EngageHub\Laravel\Jobs\SyncRecordToEngageHub;
-use EngageHub\Laravel\EngageHubManager;
+use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use Throwable;
 
 /**
  * One-time (or resumable) backfill: pushes every existing row of the
@@ -37,6 +37,17 @@ class SyncCommand extends Command
     private int $updated = 0;
 
     private int $rejected = 0;
+
+    /** Rows of every model to go through, and how many have been. For engagehub:poll's progress. */
+    private int $total = 0;
+
+    private int $done = 0;
+
+    /** @var array<string, int> rejected items by "kind:code", e.g. "subscription:unknown_contact" */
+    private array $reasons = [];
+
+    /** @var (\Closure(array<string, mixed>): void)|null called after each chunk */
+    private ?\Closure $progress = null;
 
     /** The row being turned into a payload, so a failure can say where it happened. */
     private ?string $at = null;
@@ -78,6 +89,12 @@ class SyncCommand extends Command
             }
         }
 
+        $afterId = (int) $this->option('after-id');
+        $this->total = array_sum(array_map(
+            fn (string $class): int => $class::query()->when($afterId > 0, fn ($q) => $q->where((new $class)->getKeyName(), '>', $afterId))->count(),
+            $models,
+        ));
+
         // Plans and people before what refers to them.
         usort($models, fn (string $a, string $b) => $this->rank($engagehub, $a) <=> $this->rank($engagehub, $b));
 
@@ -103,6 +120,22 @@ class SyncCommand extends Command
     public function totals(): array
     {
         return ['created' => $this->created, 'updated' => $this->updated, 'rejected' => $this->rejected];
+    }
+
+    /**
+     * Where the run is: rows done out of all rows, and why items were rejected.
+     *
+     * @return array{total: int, done: int, reasons: array<string, int>}
+     */
+    public function progress(): array
+    {
+        return ['total' => $this->total, 'done' => $this->done, 'reasons' => $this->reasons];
+    }
+
+    /** @param  \Closure(array<string, mixed>): void  $callback  called after each chunk with totals() + progress() */
+    public function onProgress(\Closure $callback): void
+    {
+        $this->progress = $callback;
     }
 
     /** Where the last run was when it stopped: "App\Models\Order, id 42", or null. */
@@ -154,7 +187,13 @@ class SyncCommand extends Command
             if ($payloads !== [] && ! $this->option('dry-run')) {
                 $this->option('queue')
                     ? $this->dispatchJobs($kind, $payloads)
-                    : $this->report($this->sendChunk($engagehub, $kind, $payloads));
+                    : $this->report($this->sendChunk($engagehub, $kind, $payloads), $kind);
+            }
+
+            $this->done += count($rows);
+
+            if ($this->progress !== null) {
+                ($this->progress)($this->totals() + $this->progress());
             }
 
             $bar->advance(count($rows));
@@ -216,13 +255,16 @@ class SyncCommand extends Command
         }
     }
 
-    private function report(SyncResult $result): void
+    private function report(SyncResult $result, string $kind): void
     {
         $this->created += $result->created;
         $this->updated += $result->updated;
         $this->rejected += $result->rejected;
 
         foreach ($result->rejectedItems() as $item) {
+            $code = (string) ($item->errors[0]['code'] ?? 'other');
+            $this->reasons["{$kind}:{$code}"] = ($this->reasons["{$kind}:{$code}"] ?? 0) + 1;
+
             $this->newLine();
             $this->warn("  rejected [{$item->identity}]: ".json_encode($item->errors));
         }

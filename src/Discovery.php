@@ -52,7 +52,7 @@ class Discovery
                 // Mapped in config/engagehub.php: the file wins, EngageHub shows it as set.
                 'kind' => $this->configuredKind($class),
                 'columns' => $columns,
-            ];
+            ] + (($config = $this->configSummary($class)) !== null ? ['config' => $config] : []);
         }
 
         return $out;
@@ -132,6 +132,78 @@ class Discovery
         }
 
         return array_values(array_unique($classes));
+    }
+
+    /**
+     * What config/engagehub.php maps for $class, so EngageHub can show it as "Set in the app":
+     * column names and value words only. Defaults (other than a trial's length), mappers and
+     * lookups' targets are left out.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function configSummary(string $class): ?array
+    {
+        $mapping = ((array) config('engagehub.sync.models'))[$class] ?? null;
+
+        if (! is_array($mapping)) {
+            return null;
+        }
+
+        $strings = fn (mixed $list): array => array_map('strval', array_filter((array) $list, fn ($v) => is_scalar($v) || $v === null));
+        $values = function (mixed $values) use ($strings): array {
+            $out = [];
+            foreach ((array) $values as $field => $map) {
+                $out[(string) $field] = $strings($map);
+            }
+
+            return $out;
+        };
+        $ref = fn (mixed $ref): ?string => is_string($ref) ? $ref : (is_array($ref) && isset($ref['from']) && is_string($ref['from']) ? $ref['from'] : null);
+
+        $attributes = [];
+        foreach (EngageHubManager::attributeColumns($mapping) as $name => $column) {
+            $attributes[] = ['column' => $column, 'name' => $name];
+        }
+        // From another table: shown as table.column; worked out: shown as its sum.
+        $label = function (mixed $side): string {
+            if (($spec = EngageHubManager::relatedSpec($side)) !== null) {
+                $table = class_exists($spec['from']) ? (new $spec['from'])->getTable() : class_basename($spec['from']);
+
+                return ($spec['sum'] ? 'sum of ' : '')."{$table}.{$spec['column']}";
+            }
+
+            return is_scalar($side) ? (string) $side : '?';
+        };
+        foreach (EngageHubManager::relatedAttributes($mapping) as $name => $spec) {
+            $attributes[] = ['column' => $label($spec), 'name' => $name];
+        }
+        foreach (EngageHubManager::calcAttributes($mapping) as $name => $calc) {
+            $sign = ['+' => '+', '-' => '−', '*' => '×', '/' => '÷'][$calc['op']];
+            $attributes[] = ['column' => "{$label($calc['a'])} {$sign} {$label($calc['b'])}", 'name' => $name];
+        }
+
+        $cases = [];
+        foreach (array_slice((array) ($mapping['cases'] ?? []), 0, 12) as $case) {
+            if (is_array($case)) {
+                $cases[] = [
+                    'when' => $strings($case['when'] ?? []),
+                    'map' => array_map(fn ($v) => is_string($v) ? $v : null, (array) ($case['map'] ?? [])),
+                    'values' => $values($case['values'] ?? []),
+                    'trial_days' => is_numeric($case['defaults']['trial_days'] ?? null) ? (int) $case['defaults']['trial_days'] : null,
+                ];
+            }
+        }
+
+        return array_filter([
+            'map' => array_map(fn ($v) => is_string($v) ? $v : null, (array) ($mapping['map'] ?? [])),
+            'values' => $values($mapping['values'] ?? []),
+            'attributes' => $attributes,
+            'only' => $values($mapping['only'] ?? []),
+            'unsubscribed' => is_string($mapping['unsubscribed'] ?? null) ? $mapping['unsubscribed'] : null,
+            'contact' => $ref($mapping['contact'] ?? null),
+            'plan' => $ref($mapping['plan'] ?? null),
+            'cases' => $cases,
+        ], fn ($v) => $v !== null && $v !== []);
     }
 
     private function configuredKind(string $class): ?string

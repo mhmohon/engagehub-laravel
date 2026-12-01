@@ -2,6 +2,7 @@
 
 namespace EngageHub\Laravel;
 
+use Composer\InstalledVersions;
 use EngageHub\EngageHubClient;
 use EngageHub\Laravel\Console\SyncCommand;
 use Illuminate\Contracts\Foundation\Application;
@@ -20,6 +21,9 @@ use Throwable;
 class CommandRunner
 {
     public const LOCK_SECONDS = 86400;
+
+    /** The least time between two progress reports to EngageHub. */
+    public const PROGRESS_SECONDS = 3;
 
     public function __construct(private Application $app, private EngageHubClient $client) {}
 
@@ -69,10 +73,26 @@ class CommandRunner
         $sync = $this->app->make(SyncCommand::class);
         $sync->setLaravel($this->app);
 
+        // Progress for EngageHub's progress bar: after a chunk, at most every few seconds.
+        $last = 0.0;
+        $sync->onProgress(function (array $progress) use ($commandId, &$last): void {
+            if (microtime(true) - $last < self::PROGRESS_SECONDS) {
+                return;
+            }
+
+            $last = microtime(true);
+
+            try {
+                $this->client->reportSync(['command_id' => $commandId, 'status' => 'running'] + $progress);
+            } catch (Throwable) {
+                // Progress is a nicety: the sync goes on.
+            }
+        });
+
         try {
             $exit = $sync->run(new ArrayInput([]), $output);
 
-            $this->client->reportSync(['command_id' => $commandId, 'status' => 'done'] + $sync->totals() + [
+            $this->client->reportSync(['command_id' => $commandId, 'status' => 'done'] + $sync->totals() + $sync->progress() + [
                 'message' => $exit === 0 ? null : 'Some records were rejected. See the request log.',
             ]);
 
@@ -86,7 +106,7 @@ class CommandRunner
                     'status' => 'failed',
                     'message' => mb_substr($e->getMessage(), 0, 1000),
                     'details' => self::details($e, $sync->at()),
-                ] + $sync->totals());
+                ] + $sync->totals() + $sync->progress());
             } catch (Throwable) {
                 // EngageHub is unreachable too; the error is already reported locally.
             }
@@ -125,7 +145,7 @@ class CommandRunner
     private static function version(): string
     {
         try {
-            return \Composer\InstalledVersions::getPrettyVersion('engagehub/laravel') ?? 'unknown';
+            return InstalledVersions::getPrettyVersion('engagehub/laravel') ?? EngageHubServiceProvider::VERSION;
         } catch (Throwable) {
             return 'unknown';
         }

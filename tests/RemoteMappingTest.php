@@ -86,6 +86,11 @@ class RemoteMappingTest extends TestCase
             ['map' => ['email' => 'email|shell']],
             ['map' => ['email' => 'email'], 'using' => ['App\\Mapper']],
             ['map' => ['email' => 'email'], 'contact' => ['from' => 'id', 'lookup' => 'App\\Models\\Admin', 'by' => 'id']],
+            // Renames and cases read columns too, and are checked the same way.
+            ['map' => ['email' => 'email'], 'attributes' => ['token' => 'password']],
+            ['map' => ['email' => 'email'], 'attributes' => ['bad name' => 'name']],
+            ['map' => ['email' => 'email'], 'cases' => [['when' => ['password' => 'x'], 'map' => []]]],
+            ['map' => ['email' => 'email'], 'cases' => [['when' => ['name' => 'x'], 'map' => ['email' => 'company.secret']]]],
         ] as $bad) {
             [$valid, $problems] = $check($bad);
             $this->assertSame([], $valid, json_encode($bad));
@@ -151,6 +156,47 @@ class RemoteMappingTest extends TestCase
 
         $refused = $this->app->make(Checkin::class)->preview(['class' => Purchase::class, 'models' => [Purchase::class => ['as' => 'payment', 'map' => ['amount_cents' => 'gateway_payload']]]]);
         $this->assertArrayHasKey('error', $refused);
+    }
+
+    public function test_a_model_mapped_in_config_previews_under_that_mapping(): void
+    {
+        config()->set('engagehub.sync.models', [PlainUser::class => ['external_id' => 'id', 'map' => ['email' => 'email', 'name' => 'name']]]);
+        PlainUser::query()->create(['id' => 7, 'email' => 'ann@example.com', 'name' => 'Ann Lee']);
+
+        // EngageHub sends no mapping of its own for it: the app's config already has one.
+        $result = $this->app->make(Checkin::class)->preview(['class' => PlainUser::class, 'models' => []]);
+
+        $this->assertCount(1, $result['rows']);
+        $this->assertSame('ann@example.com', $result['rows'][0]['email']);
+
+        $this->assertArrayHasKey('error', $this->app->make(Checkin::class)->preview(['class' => Purchase::class, 'models' => []]));
+    }
+
+    public function test_discovery_sends_what_the_config_maps_without_defaults_or_mappers(): void
+    {
+        config()->set('engagehub.sync.models', [Purchase::class => [
+            'as' => 'payment',
+            'contact' => ['from' => 'buyer_id', 'lookup' => PlainUser::class, 'by' => 'id'],
+            'map' => ['amount_cents' => 'total|cents', 'status' => 'state'],
+            'values' => ['status' => ['done' => 'paid']],
+            'defaults' => ['currency' => 'USD'],
+            'attributes' => ['state', 'refund_total' => 'total'],
+            'only' => ['state' => ['done', 'refunded']],
+            'cases' => [['when' => ['state' => 'trial'], 'map' => ['amount_cents' => null], 'defaults' => ['trial_days' => 7, 'note' => 'x']]],
+        ]]);
+
+        $purchase = collect($this->app->make(Discovery::class)->models())->firstWhere('class', Purchase::class);
+
+        $this->assertSame('payment', $purchase['kind']);
+        $this->assertSame([
+            'map' => ['amount_cents' => 'total|cents', 'status' => 'state'],
+            'values' => ['status' => ['done' => 'paid']],
+            'attributes' => [['column' => 'state', 'name' => 'state'], ['column' => 'total', 'name' => 'refund_total']],
+            'only' => ['state' => ['done', 'refunded']],
+            'contact' => 'buyer_id',
+            'cases' => [['when' => ['state' => 'trial'], 'map' => ['amount_cents' => null], 'values' => [], 'trial_days' => 7]],
+        ], $purchase['config']);
+        $this->assertArrayNotHasKey('config', collect($this->app->make(Discovery::class)->models())->firstWhere('class', PlainUser::class));
     }
 
     public function test_a_check_in_lists_models_keeps_a_new_mapping_and_answers_a_preview(): void

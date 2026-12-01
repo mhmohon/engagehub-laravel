@@ -65,4 +65,34 @@ class CommandsTest extends TestCase
         $reports = array_values(array_filter($this->transport->requests, fn (array $r) => str_ends_with($r['url'], '/connection/sync-runs')));
         $this->assertSame(['running', 'done'], array_map(fn (array $r) => json_decode((string) $r['body'], true)['status'], $reports));
     }
+
+    public function test_a_sync_reports_how_far_it_got_and_why_items_were_rejected(): void
+    {
+        config()->set('engagehub.sync.models', [\EngageHub\Laravel\Tests\Support\PlainUser::class => ['external_id' => 'id', 'map' => ['email' => 'email']]]);
+        \Illuminate\Support\Facades\Queue::fake();
+        \EngageHub\Laravel\Tests\Support\PlainUser::create(['email' => 'a@example.com']);
+        \EngageHub\Laravel\Tests\Support\PlainUser::create(['email' => 'b@example.com']);
+
+        $this->transport->queueJson(200, ['ok' => true]); // running
+        $this->transport->queueJson(200, ['accepted' => 1, 'created' => 1, 'rejected' => 1, 'results' => [
+            ['index' => 0, 'status' => 'created', 'external_id' => '1'],
+            ['index' => 1, 'status' => 'rejected', 'external_id' => '2', 'errors' => [['code' => 'unknown_contact', 'message' => 'No contact']]],
+        ]]);
+        $this->transport->queueJson(200, ['ok' => true]); // progress and done
+
+        $this->app->make(CommandRunner::class)->run(['id' => 'cmd-2', 'type' => 'backfill']);
+
+        $reports = array_values(array_map(
+            fn (array $r) => json_decode((string) $r['body'], true),
+            array_filter($this->transport->requests, fn (array $r) => str_ends_with($r['url'], '/connection/sync-runs')),
+        ));
+        $done = end($reports);
+
+        $this->assertSame('done', $done['status']);
+        $this->assertSame(2, $done['total']);
+        $this->assertSame(2, $done['done']);
+        $this->assertSame(['contact:unknown_contact' => 1], $done['reasons']);
+        // A progress report came between "running" and "done".
+        $this->assertContains('running', array_column(array_slice($reports, 1, -1), 'status'));
+    }
 }
