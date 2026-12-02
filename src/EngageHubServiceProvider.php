@@ -4,6 +4,7 @@ namespace EngageHub\Laravel;
 
 use EngageHub\Config;
 use EngageHub\EngageHubClient;
+use EngageHub\Laravel\Console\InstallCommand;
 use EngageHub\Laravel\Console\PollCommand;
 use EngageHub\Laravel\Console\StatusCommand;
 use EngageHub\Laravel\Console\SyncCommand;
@@ -19,7 +20,7 @@ class EngageHubServiceProvider extends ServiceProvider
      * This package's version, sent as "engagehub-laravel/<version>" so EngageHub knows what the app
      * can do (renames and cases need 0.7). Before 0.7 the PHP client's version was sent here by mistake.
      */
-    public const VERSION = '0.8.0';
+    public const VERSION = '0.9.0';
 
     public function register(): void
     {
@@ -79,7 +80,7 @@ class EngageHubServiceProvider extends ServiceProvider
         ], 'engagehub-config');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncCommand::class, StatusCommand::class, PollCommand::class]);
+            $this->commands([SyncCommand::class, StatusCommand::class, PollCommand::class, InstallCommand::class]);
 
             // "Sync existing data" in EngageHub waits for this check-in.
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
