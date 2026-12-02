@@ -62,6 +62,10 @@ class InstallCommand extends Command
             return self::FAILURE;
         }
 
+        // The page's checklist: what this app runs, before the code is used (best effort).
+        $this->report($url, $code, 'laravel', 'Laravel '.$this->laravel->version().' · PHP '.PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION);
+        $this->report($url, $code, 'package', 'engagehub/laravel '.EngageHubServiceProvider::VERSION);
+
         try {
             $response = Http::acceptJson()
                 ->withUserAgent('engagehub-laravel/'.EngageHubServiceProvider::VERSION)
@@ -104,6 +108,11 @@ class InstallCommand extends Command
         $this->newLine();
         $status = $this->call('engagehub:status');
 
+        // The checklist's last step: what the background work needs here.
+        $worker = $this->workerCheck();
+        $this->report($baseUrl, $code, 'worker', $worker);
+        $this->components->twoColumnDetail('Background work', $worker);
+
         $this->newLine();
         $this->line('Next: syncing runs in the background, so where the app is deployed it needs:');
         $this->line('  · the scheduler (cron: php artisan schedule:run every minute);');
@@ -112,6 +121,50 @@ class InstallCommand extends Command
         $this->line('Then go back to EngageHub and choose what to sync.');
 
         return $status;
+    }
+
+    /**
+     * Tells EngageHub a step is done, for the page's checklist. Best effort: a failure only
+     * leaves the page less detailed, so it is never shown here.
+     */
+    private function report(string $url, string $code, string $step, string $detail): void
+    {
+        try {
+            Http::acceptJson()
+                ->withUserAgent('engagehub-laravel/'.EngageHubServiceProvider::VERSION)
+                ->timeout(5)
+                ->post($url.'/handoff/progress', ['code' => $code, 'step' => $step, 'detail' => mb_substr($detail, 0, 160)]);
+        } catch (Throwable) {
+            // The page still ticks the step once the app connects.
+        }
+    }
+
+    /**
+     * What syncing in the background needs that this app's config shows: a queue that isn't
+     * "sync", and Horizon listening to the EngageHub queue when Horizon is used. The cron can't
+     * be seen from here, so it is always named.
+     */
+    private function workerCheck(): string
+    {
+        $queue = (string) config('engagehub.queue.name', 'engagehub');
+        $connection = (string) (config('engagehub.queue.connection') ?: config('queue.default'));
+
+        if (config('engagehub.dispatch') === 'sync' || $connection === 'sync') {
+            return 'Sends inline (no queue worker needed) · needs the schedule:run cron';
+        }
+
+        if (class_exists(\Laravel\Horizon\Horizon::class)) {
+            $listens = collect((array) config('horizon.environments', []))
+                ->flatMap(fn ($supervisors) => collect((array) $supervisors)->flatMap(fn ($s) => (array) ($s['queue'] ?? [])))
+                ->merge(collect((array) config('horizon.defaults', []))->flatMap(fn ($s) => (array) ($s['queue'] ?? [])))
+                ->contains($queue);
+
+            return $listens
+                ? "Horizon listens to {$queue} · needs the schedule:run cron"
+                : "Needs: {$queue} in a Horizon supervisor's queues, and the schedule:run cron";
+        }
+
+        return "Needs: queue:work --queue=default,{$queue} ({$connection}), and the schedule:run cron";
     }
 
     /**

@@ -20,7 +20,7 @@ class EngageHubServiceProvider extends ServiceProvider
      * This package's version, sent as "engagehub-laravel/<version>" so EngageHub knows what the app
      * can do (renames and cases need 0.7). Before 0.7 the PHP client's version was sent here by mistake.
      */
-    public const VERSION = '0.10.0';
+    public const VERSION = '0.11.0';
 
     public function register(): void
     {

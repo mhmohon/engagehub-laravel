@@ -16,11 +16,11 @@ Laravel bridge for the EngageHub SDK: install it in any Laravel app and its user
 
 ```bash
 # Pulls in engagehub/engagehub-php (^0.5) automatically
-composer require engagehub/laravel:^0.10
+composer require engagehub/laravel:^0.11
 php artisan vendor:publish --tag=engagehub-config
 ```
 
-Versions come from the `"version"` field in each package's `composer.json`: engagehub/laravel 0.10.0
+Versions come from the `"version"` field in each package's `composer.json`: engagehub/laravel 0.11.0
 (matching `EngageHubServiceProvider::VERSION`, sent in the User-Agent) and engagehub/engagehub-php
 0.5.0 (matching `EngageHubClient::VERSION`). Bump a package's field and its constant together when
 it changes. Drop the field once the packages are published from their own git repositories with tags.
@@ -58,6 +58,9 @@ php artisan engagehub:install --code=hnd_... --url=https://your-engagehub-host/a
 
 EngageHub makes the app and a group of the same name, or "Shop 2", "Shop 3"… when the name is
 taken.
+
+The command also reports to EngageHub's checklist as it goes (0.11+): the Laravel, PHP and
+package versions before the code is used, and what the background work needs at the end.
 
 ## Set up sync from EngageHub (0.6+)
 

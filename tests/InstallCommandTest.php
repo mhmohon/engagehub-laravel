@@ -47,6 +47,10 @@ class InstallCommandTest extends TestCase
             ->assertSuccessful();
 
         Http::assertSent(fn (Request $r) => $r->url() === 'https://engagehub.test/api/v1/handoff' && $r['code'] === 'hnd_abc');
+        // The page's checklist: versions before the code is used, the background work after.
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/handoff/progress') && $r['step'] === 'laravel' && str_starts_with($r['detail'], 'Laravel '));
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/handoff/progress') && $r['step'] === 'package' && $r['detail'] === 'engagehub/laravel '.\EngageHub\Laravel\EngageHubServiceProvider::VERSION);
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/handoff/progress') && $r['step'] === 'worker' && str_contains($r['detail'], 'schedule:run'));
 
         $env = (string) file_get_contents($this->dir.'/.env');
         $this->assertStringContainsString("ENGAGEHUB_API_KEY=eh_live_new_secret\n", $env);
@@ -84,7 +88,7 @@ class InstallCommandTest extends TestCase
             ->assertSuccessful();
         unlink($file);
 
-        Http::assertSent(fn (Request $r) => $r['about'] === ['name' => 'Shop', 'environment' => 'local', 'sells' => ['subscriptions']]);
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/handoff') && $r['about'] === ['name' => 'Shop', 'environment' => 'local', 'sells' => ['subscriptions']]);
     }
 
     public function test_a_description_that_isnt_json_stops_before_the_code_is_used(): void
