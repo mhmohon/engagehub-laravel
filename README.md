@@ -15,14 +15,15 @@ Laravel bridge for the EngageHub SDK: install it in any Laravel app and its user
 ```
 
 ```bash
-# Pulls in engagehub/engagehub-php (^0.3) automatically
-composer require engagehub/laravel:^0.3
+# Pulls in engagehub/engagehub-php (^0.5) automatically
+composer require engagehub/laravel:^0.9
 php artisan vendor:publish --tag=engagehub-config
 ```
 
-Versions come from the `"version"` field in each package's `composer.json` (both 0.3.0, matching
-`EngageHubClient::VERSION`). Bump all three together on a release. Drop the field once the packages
-are published from their own git repositories with tags.
+Versions come from the `"version"` field in each package's `composer.json`: engagehub/laravel 0.9.0
+(matching `EngageHubServiceProvider::VERSION`, sent in the User-Agent) and engagehub/engagehub-php
+0.5.0 (matching `EngageHubClient::VERSION`). Bump a package's field and its constant together when
+it changes. Drop the field once the packages are published from their own git repositories with tags.
 
 ```dotenv
 ENGAGEHUB_API_KEY=eh_live_...            # EngageHub: Integrations → Connect an app
@@ -31,6 +32,20 @@ ENGAGEHUB_DISPATCH=queue               # queue (recommended, needs a worker) | s
 ```
 
 Verify: `php artisan engagehub:status`.
+
+## Install with a handoff code (0.9+)
+
+EngageHub's **Connect an app → Install → Set up with your AI tool** gives a one-time code (30
+minutes, one use) inside a line to paste into an AI coding tool. The tool, or you, runs:
+
+```bash
+composer require engagehub/laravel
+php artisan engagehub:install --code=hnd_... --url=https://your-engagehub-host/api/v1
+```
+
+It swaps the code for the app's API key (`POST /api/v1/handoff`), writes `ENGAGEHUB_API_KEY` and
+`ENGAGEHUB_BASE_URL` to `.env` without printing the key, publishes the config, and runs
+`engagehub:status`. Using a code makes a new key for the app: the old one stops working.
 
 ## Set up sync from EngageHub (0.6+)
 
