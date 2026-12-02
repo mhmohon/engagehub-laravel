@@ -16,11 +16,11 @@ Laravel bridge for the EngageHub SDK: install it in any Laravel app and its user
 
 ```bash
 # Pulls in engagehub/engagehub-php (^0.5) automatically
-composer require engagehub/laravel:^0.9
+composer require engagehub/laravel:^0.10
 php artisan vendor:publish --tag=engagehub-config
 ```
 
-Versions come from the `"version"` field in each package's `composer.json`: engagehub/laravel 0.9.0
+Versions come from the `"version"` field in each package's `composer.json`: engagehub/laravel 0.10.0
 (matching `EngageHubServiceProvider::VERSION`, sent in the User-Agent) and engagehub/engagehub-php
 0.5.0 (matching `EngageHubClient::VERSION`). Bump a package's field and its constant together when
 it changes. Drop the field once the packages are published from their own git repositories with tags.
@@ -35,7 +35,7 @@ Verify: `php artisan engagehub:status`.
 
 ## Install with a handoff code (0.9+)
 
-EngageHub's **Connect an app → Install → Set up with your AI tool** gives a one-time code (30
+EngageHub's **Connect an app → With your AI tool** gives a one-time code (30
 minutes, one use) inside a line to paste into an AI coding tool. The tool, or you, runs:
 
 ```bash
@@ -46,6 +46,18 @@ php artisan engagehub:install --code=hnd_... --url=https://your-engagehub-host/a
 It swaps the code for the app's API key (`POST /api/v1/handoff`), writes `ENGAGEHUB_API_KEY` and
 `ENGAGEHUB_BASE_URL` to `.env` without printing the key, publishes the config, and runs
 `engagehub:status`. Using a code makes a new key for the app: the old one stops working.
+
+A code from step 1 of **Connect an app → With your AI tool** (0.10+) is for an app EngageHub
+hasn't made yet. The tool reads the app's code and describes it with `--about`, inline JSON or
+the path to a JSON file:
+
+```bash
+php artisan engagehub:install --code=hnd_... --url=https://your-engagehub-host/api/v1 \
+  --about='{"name":"Shop","environment":"local","sells":["subscriptions"],"trial":{"on":true,"days":14,"kind":"date","after":"stops"},"credits":{"on":false},"kinds":{"on":false}}'
+```
+
+EngageHub makes the app and a group of the same name, or "Shop 2", "Shop 3"… when the name is
+taken.
 
 ## Set up sync from EngageHub (0.6+)
 

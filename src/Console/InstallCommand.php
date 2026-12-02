@@ -10,10 +10,13 @@ use Illuminate\Support\Facades\Http;
 use Throwable;
 
 /**
- * Set the app up from a handoff code (EngageHub: Connect an app → Install → "Set up with your AI
- * tool"): swaps the one-time code for the app's API key, writes ENGAGEHUB_API_KEY and
+ * Set the app up from a handoff code (EngageHub: Connect an app → "With your AI tool"): swaps
+ * the one-time code for the app's API key, writes ENGAGEHUB_API_KEY and
  * ENGAGEHUB_BASE_URL to .env, publishes the config, then runs engagehub:status, which checks
  * the key and lists the app's models for setup.
+ *
+ * A code from step 1 is for an app EngageHub hasn't made yet: --about describes it (0.10+), and
+ * EngageHub makes the app, and a group for it, when the code is used.
  *
  * The key goes straight into .env and is never printed, so it stays out of terminals, logs and
  * an AI tool's chat.
@@ -22,7 +25,8 @@ class InstallCommand extends Command
 {
     protected $signature = 'engagehub:install
         {--code= : The handoff code from EngageHub}
-        {--url= : EngageHub\'s API address, e.g. https://your-engagehub-host/api/v1}';
+        {--url= : EngageHub\'s API address, e.g. https://your-engagehub-host/api/v1}
+        {--about= : A new app\'s code: what the app is, as JSON or the path to a JSON file (name, environment, sells, trial, credits, kinds)}';
 
     protected $description = 'Connect this app to EngageHub with a one-time handoff code';
 
@@ -43,6 +47,12 @@ class InstallCommand extends Command
             return self::INVALID;
         }
 
+        $about = $this->about();
+
+        if ($about === false) {
+            return self::INVALID;
+        }
+
         // Before the code is used: a code spent on a .env that can't be written is lost.
         $env = $this->laravel->environmentFilePath();
 
@@ -56,7 +66,7 @@ class InstallCommand extends Command
             $response = Http::acceptJson()
                 ->withUserAgent('engagehub-laravel/'.EngageHubServiceProvider::VERSION)
                 ->timeout(15)
-                ->post($url.'/handoff', ['code' => $code]);
+                ->post($url.'/handoff', array_filter(['code' => $code, 'about' => $about]));
         } catch (Throwable $e) {
             $this->error("Could not reach {$url}: {$e->getMessage()}");
 
@@ -102,6 +112,35 @@ class InstallCommand extends Command
         $this->line('Then go back to EngageHub and choose what to sync.');
 
         return $status;
+    }
+
+    /**
+     * --about: inline JSON or a JSON file, as an array. Null when not given; false (after saying
+     * why) when it isn't a JSON object.
+     *
+     * @return array<string, mixed>|null|false
+     */
+    private function about(): array|null|false
+    {
+        $raw = trim((string) $this->option('about'));
+
+        if ($raw === '') {
+            return null;
+        }
+
+        if (! str_starts_with($raw, '{') && is_file($raw)) {
+            $raw = (string) file_get_contents($raw);
+        }
+
+        $about = json_decode($raw, true);
+
+        if (! is_array($about) || array_is_list($about)) {
+            $this->error('--about must be a JSON object, e.g. {"name":"Shop","environment":"local",...}, or the path to a file with one.');
+
+            return false;
+        }
+
+        return $about;
     }
 
     /**
